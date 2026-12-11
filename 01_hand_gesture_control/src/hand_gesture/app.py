@@ -11,7 +11,9 @@ import time
 import cv2
 
 from .fingers import finger_state
+from .gestures import Gesture, classify
 from .overlay import draw_hand, draw_hud, draw_text, hand_label_anchor
+from .smoothing import GestureStabilizer
 from .tracker import HandTracker
 
 WINDOW = "Hand Gesture Control"
@@ -69,6 +71,8 @@ def main() -> None:
         )
 
     fps, last = 0.0, time.perf_counter()
+    # One stabilizer per hand, so left and right gestures don't interfere.
+    stabilizers = {"Left": GestureStabilizer(), "Right": GestureStabilizer()}
     with HandTracker(max_hands=args.hands) as tracker:
         while True:
             ok, frame = cap.read()
@@ -78,16 +82,25 @@ def main() -> None:
             hands = tracker.process(frame)
 
             total = 0
+            seen = set()
             for hand in hands:
                 state = finger_state(hand.landmarks)
                 total += state.count
+                stab = stabilizers.setdefault(hand.handedness, GestureStabilizer())
+                gesture = stab.update(classify(hand.landmarks, state))
+                seen.add(hand.handedness)
+
                 draw_hand(frame, hand, state.as_tuple)
-                draw_text(
-                    frame,
-                    f"{hand.handedness}: {state.count}",
-                    hand_label_anchor(frame, hand),
-                    scale=0.9,
-                )
+                label = f"{hand.handedness}: {state.count}"
+                if gesture and gesture is not Gesture.NONE:
+                    label += f" | {gesture.value}"
+                draw_text(frame, label, hand_label_anchor(frame, hand), scale=0.9)
+
+            # Forget history for hands that left the frame.
+            for side, stab in stabilizers.items():
+                if side not in seen:
+                    stab.reset()
+                    stab.current = None
 
             now = time.perf_counter()
             fps = 0.9 * fps + 0.1 * (1.0 / max(now - last, 1e-6))
