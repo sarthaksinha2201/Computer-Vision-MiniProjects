@@ -3,11 +3,17 @@
 Run from the project folder:
     uv run python -m hand_gesture.app
 Keys:
-    m       toggle control mode (gestures control your Mac)
+    m       cycle mode: off -> media -> mouse -> off
     q / Esc quit
+
+Modes:
+    off    just recognize and label gestures
+    media  thumbs up/down = volume, open palm = play/pause, call me = mute
+    mouse  move the cursor with your hand, pinch = click/drag, fist = freeze
 """
 
 import argparse
+from enum import Enum
 import time
 
 import cv2
@@ -16,11 +22,22 @@ from .actions import ActionController
 from .cameras import default_camera_index, list_cameras
 from .fingers import finger_state
 from .gestures import Gesture, classify
+from .mouse import ActiveBox, VirtualMouse
 from .overlay import RED, draw_hand, draw_hud, draw_text, hand_label_anchor
 from .smoothing import GestureStabilizer
 from .tracker import HandTracker
 
 WINDOW = "Hand Gesture Control"
+
+
+class Mode(str, Enum):
+    OFF = "off"
+    MEDIA = "media"
+    MOUSE = "mouse"
+
+    def next(self) -> "Mode":
+        order = list(Mode)
+        return order[(order.index(self) + 1) % len(order)]
 
 
 def parse_args() -> argparse.Namespace:
@@ -32,8 +49,8 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--list-cameras", action="store_true", help="print available cameras and exit")
     p.add_argument("--hands", type=int, default=2, help="max hands to track")
     p.add_argument(
-        "--control", action="store_true",
-        help="start with control mode ON (default OFF; press m to toggle)",
+        "--mode", choices=[m.value for m in Mode], default="off",
+        help="starting mode (default off; press m to cycle)",
     )
     p.add_argument("--width", type=int, default=1280)
     p.add_argument("--height", type=int, default=720)
@@ -68,7 +85,8 @@ def main() -> None:
     # One stabilizer per hand, so left and right gestures don't interfere.
     stabilizers = {"Left": GestureStabilizer(), "Right": GestureStabilizer()}
     controller = ActionController()
-    control_on = args.control
+    mouse: VirtualMouse | None = None  # created on first use (needs Quartz)
+    mode = Mode(args.mode)
     with HandTracker(max_hands=args.hands) as tracker:
         while True:
             ok, frame = cap.read()
@@ -76,6 +94,11 @@ def main() -> None:
                 break
             frame = cv2.flip(frame, 1)  # mirror so it feels like a mirror
             hands = tracker.process(frame)
+
+            # In mouse mode one hand drives the cursor: the right hand if visible.
+            pointer_hand = None
+            if hands:
+                pointer_hand = next((hd for hd in hands if hd.handedness == "Right"), hands[0])
 
             total = 0
             seen = set()
@@ -85,14 +108,22 @@ def main() -> None:
                 stab = stabilizers.setdefault(hand.handedness, GestureStabilizer())
                 gesture = stab.update(classify(hand.landmarks, state))
                 seen.add(hand.handedness)
-                if control_on:
+                if mode is Mode.MEDIA:
                     controller.update(gesture, stab.changed)
+                elif mode is Mode.MOUSE and hand is pointer_hand:
+                    if mouse is None:
+                        mouse = VirtualMouse()
+                    # Use the raw (unsmoothed) fist check so freezing is instant.
+                    mouse.update(hand.landmarks, is_fist=state.count == 0)
 
                 draw_hand(frame, hand, state.as_tuple)
                 label = f"{hand.handedness}: {state.count}"
                 if gesture and gesture is not Gesture.NONE:
                     label += f" | {gesture.value}"
                 draw_text(frame, label, hand_label_anchor(frame, hand), scale=0.9)
+
+            if mouse is not None and (mode is not Mode.MOUSE or pointer_hand is None):
+                mouse.release()  # never leave the mouse button held down
 
             # Forget history for hands that left the frame.
             for side, stab in stabilizers.items():
@@ -107,24 +138,37 @@ def main() -> None:
                 f"FPS: {fps:4.1f}",
                 f"Hands: {len(hands)}",
                 f"Fingers up: {total}",
-                "m: control mode   q: quit",
+                "m: change mode   q: quit",
             ])
             h, w = frame.shape[:2]
-            if control_on:
-                cv2.rectangle(frame, (0, 0), (w - 1, h - 1), RED, 6)
-                draw_text(frame, "CONTROL ON", (w - 230, 40), scale=0.9, color=RED)
-                if msg := controller.message():
-                    draw_text(frame, msg, (w // 2 - 120, h - 40), scale=1.2)
+            if mode is Mode.OFF:
+                draw_text(frame, "mode: off", (w - 170, 40), scale=0.7)
             else:
-                draw_text(frame, "control off", (w - 190, 40), scale=0.7)
+                cv2.rectangle(frame, (0, 0), (w - 1, h - 1), RED, 6)
+                draw_text(frame, f"MODE: {mode.value.upper()}", (w - 260, 40), scale=0.9, color=RED)
+                msg = controller.message() if mode is Mode.MEDIA else (mouse.status if mouse else "")
+                if msg:
+                    draw_text(frame, msg, (w // 2 - 120, h - 40), scale=1.2)
+            if mode is Mode.MOUSE:
+                # The area of the camera view that maps onto the whole screen.
+                box = mouse.box if mouse else ActiveBox()
+                cv2.rectangle(
+                    frame,
+                    (int(box.left * w), int(box.top * h)),
+                    (int(box.right * w), int(box.bottom * h)),
+                    RED, 2,
+                )
 
             cv2.imshow(WINDOW, frame)
             key = cv2.waitKey(1) & 0xFF
             if key in (ord("q"), 27):
                 break
             if key == ord("m"):
-                control_on = not control_on
+                mode = mode.next()
+                print(f"Mode: {mode.value}")
 
+    if mouse is not None:
+        mouse.release()
     cap.release()
     cv2.destroyAllWindows()
 
