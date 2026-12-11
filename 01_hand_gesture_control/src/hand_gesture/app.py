@@ -13,6 +13,7 @@ import time
 import cv2
 
 from .actions import ActionController
+from .cameras import default_camera_index, list_cameras
 from .fingers import finger_state
 from .gestures import Gesture, classify
 from .overlay import RED, draw_hand, draw_hud, draw_text, hand_label_anchor
@@ -26,8 +27,9 @@ def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument(
         "--camera", type=int, default=None,
-        help="camera index (default: first camera that gives a non-black picture)",
+        help="camera index (default: the Mac's built-in camera; see --list-cameras)",
     )
+    p.add_argument("--list-cameras", action="store_true", help="print available cameras and exit")
     p.add_argument("--hands", type=int, default=2, help="max hands to track")
     p.add_argument(
         "--control", action="store_true",
@@ -38,36 +40,21 @@ def parse_args() -> argparse.Namespace:
     return p.parse_args()
 
 
-def open_camera(index: int | None, max_probe: int = 4) -> cv2.VideoCapture:
-    """Open the requested camera, or auto-pick one that isn't returning black frames.
-
-    Macs often expose an iPhone (Continuity Camera) as index 0; if the phone is
-    face-down it delivers dark frames, so we skip cameras that look black.
-    """
-    if index is not None:
-        return cv2.VideoCapture(index)
-    fallback = None
-    for i in range(max_probe):
-        cap = cv2.VideoCapture(i)
-        if not cap.isOpened():
-            continue
-        brightness = 0.0
-        for _ in range(15):  # let auto-exposure settle
-            ok, frame = cap.read()
-            if ok:
-                brightness = float(frame.mean())
-        if brightness > 20:
-            print(f"Using camera {i} (brightness {brightness:.0f})")
-            return cap
-        print(f"Skipping camera {i}: picture is too dark (brightness {brightness:.0f})")
-        if fallback is None:
-            fallback = i
-        cap.release()
-    return cv2.VideoCapture(fallback if fallback is not None else 0)
+def open_camera(index: int | None) -> cv2.VideoCapture:
+    """Open the requested camera, or the Mac's built-in webcam by default."""
+    if index is None:
+        index = default_camera_index()
+    names = {c.index: c.name for c in list_cameras()}
+    print(f"Using camera {index}: {names.get(index, 'unknown')}")
+    return cv2.VideoCapture(index)
 
 
 def main() -> None:
     args = parse_args()
+    if args.list_cameras:
+        for cam in list_cameras():
+            print(f"{cam.index}: {cam.name}{'  (built-in)' if cam.built_in else ''}")
+        return
     cap = open_camera(args.camera)
     cap.set(cv2.CAP_PROP_FRAME_WIDTH, args.width)
     cap.set(cv2.CAP_PROP_FRAME_HEIGHT, args.height)
