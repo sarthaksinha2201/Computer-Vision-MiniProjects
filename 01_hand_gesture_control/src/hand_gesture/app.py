@@ -2,7 +2,9 @@
 
 Run from the project folder:
     uv run python -m hand_gesture.app
-Keys: q / Esc = quit
+Keys:
+    m       toggle control mode (gestures control your Mac)
+    q / Esc quit
 """
 
 import argparse
@@ -10,9 +12,10 @@ import time
 
 import cv2
 
+from .actions import ActionController
 from .fingers import finger_state
 from .gestures import Gesture, classify
-from .overlay import draw_hand, draw_hud, draw_text, hand_label_anchor
+from .overlay import RED, draw_hand, draw_hud, draw_text, hand_label_anchor
 from .smoothing import GestureStabilizer
 from .tracker import HandTracker
 
@@ -26,6 +29,10 @@ def parse_args() -> argparse.Namespace:
         help="camera index (default: first camera that gives a non-black picture)",
     )
     p.add_argument("--hands", type=int, default=2, help="max hands to track")
+    p.add_argument(
+        "--control", action="store_true",
+        help="start with control mode ON (default OFF; press m to toggle)",
+    )
     p.add_argument("--width", type=int, default=1280)
     p.add_argument("--height", type=int, default=720)
     return p.parse_args()
@@ -73,6 +80,8 @@ def main() -> None:
     fps, last = 0.0, time.perf_counter()
     # One stabilizer per hand, so left and right gestures don't interfere.
     stabilizers = {"Left": GestureStabilizer(), "Right": GestureStabilizer()}
+    controller = ActionController()
+    control_on = args.control
     with HandTracker(max_hands=args.hands) as tracker:
         while True:
             ok, frame = cap.read()
@@ -89,6 +98,8 @@ def main() -> None:
                 stab = stabilizers.setdefault(hand.handedness, GestureStabilizer())
                 gesture = stab.update(classify(hand.landmarks, state))
                 seen.add(hand.handedness)
+                if control_on:
+                    controller.update(gesture, stab.changed)
 
                 draw_hand(frame, hand, state.as_tuple)
                 label = f"{hand.handedness}: {state.count}"
@@ -109,12 +120,23 @@ def main() -> None:
                 f"FPS: {fps:4.1f}",
                 f"Hands: {len(hands)}",
                 f"Fingers up: {total}",
-                "q: quit",
+                "m: control mode   q: quit",
             ])
+            h, w = frame.shape[:2]
+            if control_on:
+                cv2.rectangle(frame, (0, 0), (w - 1, h - 1), RED, 6)
+                draw_text(frame, "CONTROL ON", (w - 230, 40), scale=0.9, color=RED)
+                if msg := controller.message():
+                    draw_text(frame, msg, (w // 2 - 120, h - 40), scale=1.2)
+            else:
+                draw_text(frame, "control off", (w - 190, 40), scale=0.7)
 
             cv2.imshow(WINDOW, frame)
-            if cv2.waitKey(1) & 0xFF in (ord("q"), 27):
+            key = cv2.waitKey(1) & 0xFF
+            if key in (ord("q"), 27):
                 break
+            if key == ord("m"):
+                control_on = not control_on
 
     cap.release()
     cv2.destroyAllWindows()
