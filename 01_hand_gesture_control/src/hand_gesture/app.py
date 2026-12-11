@@ -18,16 +18,47 @@ WINDOW = "Hand Gesture Control"
 
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--camera", type=int, default=0, help="camera index (default 0)")
+    p.add_argument(
+        "--camera", type=int, default=None,
+        help="camera index (default: first camera that gives a non-black picture)",
+    )
     p.add_argument("--hands", type=int, default=2, help="max hands to track")
     p.add_argument("--width", type=int, default=1280)
     p.add_argument("--height", type=int, default=720)
     return p.parse_args()
 
 
+def open_camera(index: int | None, max_probe: int = 4) -> cv2.VideoCapture:
+    """Open the requested camera, or auto-pick one that isn't returning black frames.
+
+    Macs often expose an iPhone (Continuity Camera) as index 0; if the phone is
+    face-down it delivers dark frames, so we skip cameras that look black.
+    """
+    if index is not None:
+        return cv2.VideoCapture(index)
+    fallback = None
+    for i in range(max_probe):
+        cap = cv2.VideoCapture(i)
+        if not cap.isOpened():
+            continue
+        brightness = 0.0
+        for _ in range(15):  # let auto-exposure settle
+            ok, frame = cap.read()
+            if ok:
+                brightness = float(frame.mean())
+        if brightness > 20:
+            print(f"Using camera {i} (brightness {brightness:.0f})")
+            return cap
+        print(f"Skipping camera {i}: picture is too dark (brightness {brightness:.0f})")
+        if fallback is None:
+            fallback = i
+        cap.release()
+    return cv2.VideoCapture(fallback if fallback is not None else 0)
+
+
 def main() -> None:
     args = parse_args()
-    cap = cv2.VideoCapture(args.camera)
+    cap = open_camera(args.camera)
     cap.set(cv2.CAP_PROP_FRAME_WIDTH, args.width)
     cap.set(cv2.CAP_PROP_FRAME_HEIGHT, args.height)
     if not cap.isOpened():
