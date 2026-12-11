@@ -13,17 +13,22 @@ FONT = cv2.FONT_HERSHEY_SIMPLEX
 WHITE = (255, 255, 255)
 GREEN = (80, 220, 100)
 ORANGE = (0, 165, 255)
+GREY = (140, 140, 140)
 DARK = (30, 30, 30)
 
 
-def draw_hand(frame: np.ndarray, hand: Hand) -> None:
+def draw_hand(frame: np.ndarray, hand: Hand, fingers_up: tuple[bool, ...] | None = None) -> None:
+    """Draw the skeleton. Extended fingertips are big orange dots, folded ones grey."""
     h, w = frame.shape[:2]
     pts = hand.to_pixels(w, h)
     for a, b in CONNECTIONS:
         cv2.line(frame, tuple(pts[a]), tuple(pts[b]), WHITE, 2, cv2.LINE_AA)
     for i, (x, y) in enumerate(pts):
-        color = ORANGE if i in FINGERTIPS else GREEN
-        cv2.circle(frame, (x, y), 6 if i in FINGERTIPS else 4, color, -1, cv2.LINE_AA)
+        if i in FINGERTIPS:
+            up = True if fingers_up is None else fingers_up[FINGERTIPS.index(i)]
+            cv2.circle(frame, (x, y), 9 if up else 5, ORANGE if up else GREY, -1, cv2.LINE_AA)
+        else:
+            cv2.circle(frame, (x, y), 4, GREEN, -1, cv2.LINE_AA)
 
 
 def hand_label_anchor(frame: np.ndarray, hand: Hand) -> tuple[int, int]:

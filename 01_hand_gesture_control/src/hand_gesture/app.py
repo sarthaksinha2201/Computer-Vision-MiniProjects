@@ -10,6 +10,7 @@ import time
 
 import cv2
 
+from .fingers import finger_state
 from .overlay import draw_hand, draw_hud, draw_text, hand_label_anchor
 from .tracker import HandTracker
 
@@ -76,14 +77,27 @@ def main() -> None:
             frame = cv2.flip(frame, 1)  # mirror so it feels like a mirror
             hands = tracker.process(frame)
 
+            total = 0
             for hand in hands:
-                draw_hand(frame, hand)
-                draw_text(frame, hand.handedness, hand_label_anchor(frame, hand))
+                state = finger_state(hand.landmarks)
+                total += state.count
+                draw_hand(frame, hand, state.as_tuple)
+                draw_text(
+                    frame,
+                    f"{hand.handedness}: {state.count}",
+                    hand_label_anchor(frame, hand),
+                    scale=0.9,
+                )
 
             now = time.perf_counter()
             fps = 0.9 * fps + 0.1 * (1.0 / max(now - last, 1e-6))
             last = now
-            draw_hud(frame, [f"FPS: {fps:4.1f}", f"Hands: {len(hands)}", "q: quit"])
+            draw_hud(frame, [
+                f"FPS: {fps:4.1f}",
+                f"Hands: {len(hands)}",
+                f"Fingers up: {total}",
+                "q: quit",
+            ])
 
             cv2.imshow(WINDOW, frame)
             if cv2.waitKey(1) & 0xFF in (ord("q"), 27):
